@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RoomCall</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#151d33;--line:#293653;--accent:#7c9cff;--muted:#aab5cf}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#1b2b50,#0b1020 55%);font:16px system-ui,Segoe UI,sans-serif;color:#f5f7ff;min-height:100vh}
+main{width:min(1050px,94vw);margin:0 auto;padding:38px 0 60px}.brand{font-weight:800;font-size:26px;letter-spacing:-.8px}.brand span{color:#91aaff}.sub{color:var(--muted);margin:6px 0 28px}
+.panel{background:#151d33eF;border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 18px 60px #0005}
+h1{font-size:clamp(26px,5vw,42px);margin:0 0 8px;letter-spacing:-1.4px}p{color:var(--muted);line-height:1.5}
+.tabs{display:flex;gap:8px;margin:22px 0}.tabs button,.action{border:0;border-radius:11px;padding:12px 17px;font:inherit;font-weight:700;cursor:pointer}.tabs button{background:#202b45;color:#c9d3ed}.tabs button.active,.action{background:var(--accent);color:#091126}
+label{display:block;font-size:13px;color:#c5cee3;margin:15px 0 7px}input{width:100%;padding:13px 14px;background:#0d1427;border:1px solid #34415e;border-radius:10px;color:white;font:inherit;outline:none}input:focus{border-color:var(--accent)}
+.formgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.action{margin-top:20px;width:100%}.action:disabled{opacity:.55;cursor:wait}
+.status{min-height:24px;color:#b8c9ff;margin-top:14px;font-size:14px}.hidden{display:none!important}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}.roomtitle{font-size:21px;font-weight:750}.smallbtn{border:1px solid #425171;background:#202b45;color:white;border-radius:10px;padding:9px 12px;cursor:pointer}
+.videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}.tile{position:relative;background:#080d19;border:1px solid #34415e;border-radius:15px;overflow:hidden;aspect-ratio:16/10}.tile video{width:100%;height:100%;object-fit:cover}.tile .name{position:absolute;bottom:9px;left:10px;background:#080d19c9;padding:5px 9px;border-radius:8px;font-size:13px}.tile .waiting{position:absolute;inset:0;display:grid;place-items:center;color:#aab5cf}
+.controls{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:18px}.controls button{background:#263451;color:white;border:1px solid #3a4a6c;border-radius:12px;padding:12px 17px;font:inherit;cursor:pointer}.controls button.off{background:#633344}.note{font-size:12px;color:#8f9dbb;margin-top:22px}
+@media(max-width:600px){.formgrid{grid-template-columns:1fr}.panel{padding:18px}}
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">Room<span>Call</span> ✦</div>
+  <div class="sub">A simple video room for people you invite.</div>
+  <section id="home" class="panel">
+    <h1>Meet face to face.</h1>
+    <p>Create a private room or join one with its room name and password.</p>
+    <div class="tabs"><button id="createTab" class="active" type="button">Create room</button><button id="joinTab" type="button">Join room</button></div>
+    <div class="formgrid">
+      <div><label for="room">Room name</label><input id="room" maxlength="40" placeholder="e.g. friday-hangout" autocomplete="off"></div>
+      <div><label for="password">Room password</label><input id="password" type="password" maxlength="80" placeholder="Room password"></div>
+    </div>
+    <label for="username">Your username</label><input id="username" maxlength="24" placeholder="Your name" autocomplete="nickname">
+    <button id="enter" class="action" type="button">Create room</button>
+    <div id="status" class="status" role="status"></div>
+    <div class="note">Your camera and microphone are requested only when you enter a room. Use a unique room name and password.</div>
+  </section>
+  <section id="meeting" class="panel hidden">
+    <div class="topbar"><div><div class="roomtitle" id="roomHeading">Room</div><div class="status" id="meetingStatus">Connecting…</div></div><button id="copyInvite" class="smallbtn" type="button">Copy invite details</button></div>
+    <div id="videos" class="videos"></div>
+    <div class="controls"><button id="mic" type="button">Mute microphone</button><button id="cam" type="button">Turn camera off</button><button id="leave" type="button">Leave room</button></div>
+    <div class="note">Room connections use peer-to-peer WebRTC. Keep this page open while you're in the call.</div>
+  </section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let mode='create',peer=null,localStream=null,roomName='',roomPassword='',username='',calls=new Map(),micOn=true,camOn=true;
+const setStatus=(s)=>$('status').textContent=s;
+function switchMode(next){mode=next;$('createTab').classList.toggle('active',next==='create');$('joinTab').classList.toggle('active',next==='join');$('enter').textContent=next==='create'?'Create room':'Join room';setStatus('');}
+$('createTab').onclick=()=>switchMode('create');$('joinTab').onclick=()=>switchMode('join');
+async function roomPeerId(name,password){const data=new TextEncoder().encode('roomcall-v1|'+name.trim().toLowerCase()+'|'+password);const digest=await crypto.subtle.digest('SHA-256',data);return 'roomcall-'+[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');}
+function addTile(id,name,stream){let tile=document.getElementById('tile-'+id);if(!tile){tile=document.createElement('div');tile.className='tile';tile.id='tile-'+id;let v=document.createElement('video');v.autoplay=true;v.playsInline=true;v.id='video-'+id;let n=document.createElement('div');n.className='name';n.textContent=name;tile.append(v,n);$('videos').append(tile);}let v=$('video-'+id);if(stream&&v.srcObject!==stream){v.srcObject=stream;v.muted=id==='local';} }
+function removePeer(id){const call=calls.get(id);if(call){call.close();calls.delete(id);}document.getElementById('tile-'+id)?.remove();}
+function acceptCall(call){if(calls.has(call.peer)){call.close();return;}calls.set(call.peer,call);call.on('stream',stream=>{let name='Guest';try{name=call.metadata?.username||'Guest';}catch{}addTile(call.peer,name,stream);});call.on('close',()=>removePeer(call.peer));call.on('error',()=>removePeer(call.peer));}
+async function enterRoom(){
+ const name=$('room').value.trim(),pass=$('password').value,user=$('username').value.trim();
+ if(!name||!pass||!user){setStatus('Please fill in the room name, password, and username.');return;}
+ if(!window.Peer){setStatus('The connection library did not load. Check your internet connection and refresh.');return;}
+ $('enter').disabled=true;setStatus('Requesting camera and microphone permission…');
+ try{localStream=await navigator.mediaDevices.getUserMedia({video:true,audio:true});}
+ catch(e){setStatus('Camera/microphone access was blocked or unavailable. Allow access and try again.');$('enter').disabled=false;return;}
+ roomName=name;roomPassword=pass;username=user;
+ const id=await roomPeerId(name,pass);
+ $('home').classList.add('hidden');$('meeting').classList.remove('hidden');$('roomHeading').textContent=name;addTile('local',user+' (you)',localStream);
+ peer=new Peer(id,{debug:1});
+ peer.on('open',()=>{
+   $('meetingStatus').textContent=mode==='create'?'Room is open. Share the room name and password.':'Connected to room.';
+   if(mode==='join'){
+     const call=peer.call(id,localStream,{metadata:{username}});
+     if(call){acceptCall(call);}
+   }
+ });
+ peer.on('call',call=>{call.answer(localStream);acceptCall(call);});
+ peer.on('error',err=>{
+   if(err.type==='unavailable-id'){$('meetingStatus').textContent='That room is already active, or the room name/password is incorrect.';}
+   else $('meetingStatus').textContent='Connection issue: '+err.type;
+ });
+ peer.on('disconnected',()=>{$('meetingStatus').textContent='Connection to the signaling service was lost. Trying to reconnect…';peer.reconnect();});
+}
+$('enter').onclick=enterRoom;
+$('mic').onclick=()=>{micOn=!micOn;localStream?.getAudioTracks().forEach(t=>t.enabled=micOn);$('mic').textContent=micOn?'Mute microphone':'Unmute microphone';$('mic').classList.toggle('off',!micOn);};
+$('cam').onclick=()=>{camOn=!camOn;localStream?.getVideoTracks().forEach(t=>t.enabled=camOn);$('cam').textContent=camOn?'Turn camera off':'Turn camera on';$('cam').classList.toggle('off',!camOn);};
+$('copyInvite').onclick=async()=>{const txt='Room: '+roomName+'\nPassword: '+roomPassword+'\nWebsite: '+location.href;try{await navigator.clipboard.writeText(txt);$('meetingStatus').textContent='Invite details copied.';}catch{$('meetingStatus').textContent=txt;}};
+function leave(){for(const id of [...calls.keys()])removePeer(id);peer?.destroy();peer=null;localStream?.getTracks().forEach(t=>t.stop());localStream=null;$('meeting').classList.add('hidden');$('home').classList.remove('hidden');$('enter').disabled=false;setStatus('You left the room.');}
+$('leave').onclick=leave;
+</script>
+</body>
+</html>
